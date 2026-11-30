@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shorts Clipper</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>🎬 Shorts Clipper</h1><span class="sub">Video panjang → Shorts dengan subtitle kata-per-kata</span></header>
+
+<main>
+  <!-- STEP 1 -->
+  <section id="source" class="card">
+    <h2>1. Sumber video</h2>
+    <div class="tabs">
+      <button class="tab active" data-tab="url">Link YouTube</button>
+      <button class="tab" data-tab="file">Upload file</button>
+    </div>
+    <div id="tab-url"><input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..."></div>
+    <div id="tab-file" hidden><input id="file" type="file" accept="video/*,audio/*"></div>
+    <div class="row">
+      <label>Model transkripsi
+        <select id="model">
+          <option value="tiny">tiny (tercepat, kurang akurat)</option>
+          <option value="base">base</option>
+          <option value="small" selected>small (disarankan)</option>
+          <option value="medium">medium (lambat, akurat)</option>
+          <option value="large-v3">large-v3 (butuh GPU)</option>
+        </select>
+      </label>
+      <label>Bahasa
+        <select id="language">
+          <option value="auto" selected>Otomatis</option>
+          <option value="id">Indonesia</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="es">Español</option>
+          <option value="ar">العربية</option>
+        </select>
+      </label>
+    </div>
+    <button id="go" class="primary">Mulai proses</button>
+    <div id="status" hidden>
+      <div class="bar"><div id="bar-fill"></div></div>
+      <p id="status-text"></p>
+    </div>
+  </section>
+
+  <!-- STEP 2 -->
+  <section id="editor" hidden>
+    <section class="card" id="ai-card">
+      <h2>✨ AI Viral Clips <span class="hint">— otomatis pilih momen terbaik + judul &amp; hashtag</span></h2>
+      <div class="row">
+        <label>Jumlah klip <input id="ai-count" type="number" value="5" min="1" max="20"></label>
+        <label>Durasi min (dtk) <input id="ai-min" type="number" value="20" min="8"></label>
+        <label>Durasi max (dtk) <input id="ai-max" type="number" value="60" min="15"></label>
+        <label style="flex:2">Gemini API key (opsional, lebih akurat)
+          <input id="ai-key" type="password" placeholder="Kosongkan jika sudah di .env / tidak punya"></label>
+        <button id="ai-go" class="primary">🔥 Cari klip viral</button>
+      </div>
+      <p class="hint" id="ai-note"></p>
+      <div id="ai-actions" hidden class="row">
+        <button id="ai-all">Pilih semua</button>
+        <button id="ai-render" class="primary">⚡ Render yang dipilih</button>
+      </div>
+      <div id="ai-list"></div>
+    </section>
+
+    <div class="grid">
+      <div class="card">
+        <h2>2. Preview (9:16)</h2>
+        <div id="phone">
+          <video id="video" controls playsinline></video>
+          <div id="sub"></div>
+        </div>
+        <div class="row">
+          <label>Mulai (detik) <input id="start" type="number" step="0.1" min="0" value="0"></label>
+          <label>Selesai (detik) <input id="end" type="number" step="0.1" min="0" value="30"></label>
+        </div>
+        <div class="row">
+          <button id="set-start">⏮ Mulai = posisi sekarang</button>
+          <button id="set-end">⏭ Selesai = posisi sekarang</button>
+        </div>
+        <p class="hint" id="clip-info"></p>
+        <div class="row">
+          <button id="play-clip">▶ Putar klip</button>
+          <button id="render" class="primary">⚡ Render klip</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Transkrip</h2>
+        <p class="hint">Klik kata = titik <b>mulai</b>. Shift+klik = titik <b>selesai</b>.</p>
+        <div class="row">
+          <label>Auto-bagi per <input id="auto-len" type="number" value="45" min="10" max="180"> detik</label>
+          <button id="auto">Buat saran klip</button>
+        </div>
+        <div id="suggest"></div>
+        <div id="transcript"></div>
+      </div>
+
+      <div class="card">
+        <h2>Pengaturan subtitle</h2>
+        <div id="settings">
+          <label class="check"><input type="checkbox" id="s-enabled" checked> Tampilkan subtitle</label>
+          <label>Gaya
+            <select id="s-mode">
+              <option value="karaoke" selected>Karaoke (kata aktif disorot)</option>
+              <option value="word">Satu kata sekali tampil</option>
+              <option value="static">Per baris (tanpa sorotan)</option>
+            </select>
+          </label>
+          <label>Kata per baris <input type="number" id="s-wpl" min="1" max="8" value="3"></label>
+          <label>Warna kata aktif / teks <input type="color" id="s-active" value="#ffff00"></label>
+          <label>Warna kata lain <input type="color" id="s-other" value="#ffffff"></label>
+          <label>Warna outline <input type="color" id="s-outline" value="#000000"></label>
+          <label>Ketebalan outline <input type="range" id="s-outw" min="0" max="10" value="4"></label>
+          <label>Font
+            <select id="s-font">
+              <option>Arial</option><option>Impact</option><option>Verdana</option>
+              <option>Segoe UI</option><option>Tahoma</option><option>Comic Sans MS</option>
+              <option>Trebuchet MS</option><option>Georgia</option>
+            </select>
+          </label>
+          <label>Ukuran font <input type="range" id="s-size" min="30" max="140" value="64"></label>
+          <label>Perbesar kata aktif (%) <input type="range" id="s-scale" min="100" max="150" value="110"></label>
+          <label>Posisi
+            <select id="s-pos"><option value="bottom">Bawah</option><option value="center">Tengah</option><option value="top">Atas</option></select>
+          </label>
+          <label>Jarak dari tepi <input type="range" id="s-margin" min="40" max="700" value="260"></label>
+          <label class="check"><input type="checkbox" id="s-bold" checked> Tebal</label>
+          <label class="check"><input type="checkbox" id="s-upper" checked> HURUF KAPITAL</label>
+        </div>
+        <h2>Frame video</h2>
+        <label>Mode
+          <select id="crop">
+            <option value="fill" selected>Isi penuh (crop tengah)</option>
+            <option value="blur">Fit + background blur</option>
+            <option value="original">Fit + background hitam</option>
+          </select>
+        </label>
+        <label>Fokus horizontal (crop) <input type="range" id="crop-x" min="0" max="100" value="50"></label>
+        <label>Resolusi
+          <select id="res"><option value="1080x1920" selected>1080×1920</option><option value="720x1280">720×1280</option></select>
+        </label>
+        <button id="reset-style">Reset ke default (kuning)</button>
+      </div>
+    </div>
+
+    <section class="card">
+      <h2>Hasil klip</h2>
+      <div id="clips"></div>
+    </section>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
