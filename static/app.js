@@ -192,21 +192,34 @@ $("render").onclick = async () => {
 
 // ---------- AI viral clips ----------
 let aiClips = [];
-$("ai-key").value = localStorage.getItem("clipper-gemini-key") || "";
+$("ai-key").value = localStorage.getItem("clipper-ai-key") || "";
+for (const [id, k] of [["ai-provider", "provider"], ["ai-zep", "zep"], ["ai-base", "base"], ["ai-model", "model"]]) {
+  const v = localStorage.getItem("clipper-ai-" + k); if (v) $(id).value = v;
+}
+function syncAiUi() {
+  const p = $("ai-provider").value;
+  $("l-zep").hidden = p !== "zai"; $("l-base").hidden = p !== "openai";
+  $("ai-model").placeholder = { zai: "glm-4.6", gemini: "gemini-3.8-flash", openai: "nama model" }[p];
+}
+$("ai-provider").onchange = syncAiUi; syncAiUi();
 function resetAi() { aiClips = []; $("ai-list").innerHTML = ""; $("ai-actions").hidden = true; $("ai-note").textContent = ""; }
 
 $("ai-go").onclick = async () => {
   const key = $("ai-key").value.trim();
-  localStorage.setItem("clipper-gemini-key", key);
+  localStorage.setItem("clipper-ai-key", key);
+  for (const [id, k] of [["ai-provider", "provider"], ["ai-zep", "zep"], ["ai-base", "base"], ["ai-model", "model"]])
+    localStorage.setItem("clipper-ai-" + k, $(id).value);
   $("ai-go").disabled = true; $("ai-note").textContent = "Menganalisis transkrip…";
   try {
     const r = await fetch(`/api/projects/${project.id}/suggest`, { method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ count: +$("ai-count").value, min_len: +$("ai-min").value, max_len: +$("ai-max").value, api_key: key }) });
+      body: JSON.stringify({ count: +$("ai-count").value, min_len: +$("ai-min").value, max_len: +$("ai-max").value,
+        api_key: key, provider: $("ai-provider").value, model: $("ai-model").value, base_url: $("ai-base").value,
+        zai_endpoint: $("ai-zep").value }) });
     if (!r.ok) throw new Error((await r.json()).detail);
     const d = await r.json();
     aiClips = d.clips;
-    $("ai-note").textContent = (d.engine === "gemini" ? "✅ Dianalisis oleh Gemini. " : "⚠️ Mode lokal (tanpa AI). ") + d.note;
+    $("ai-note").textContent = (d.engine !== "heuristic" ? `✅ Dianalisis oleh ${d.engine}. ` : "⚠️ Mode lokal (tanpa AI). ") + d.note;
     renderAi();
   } catch (e) { $("ai-note").innerHTML = `<span class="err">${e.message}</span>`; }
   $("ai-go").disabled = false;

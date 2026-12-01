@@ -20,18 +20,35 @@ HOOKS = ("why", "how", "secret", "never", "always", "mistake", "truth", "best", 
          "amazing", "shocking", "free", "gratis", "money", "uang", "wow", "important", "warning", "bahaya")
 
 
-def load_env_key():
-    key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if key:
-        return key
+def env_value(*names):
+    for n in names:
+        if os.environ.get(n):
+            return os.environ[n]
     env = os.path.join(os.path.dirname(__file__), ".env")
     if os.path.exists(env):
         for line in open(env, encoding="utf-8"):
             if "=" in line and not line.strip().startswith("#"):
                 k, v = line.split("=", 1)
-                if k.strip() in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+                if k.strip() in names and v.strip():
                     return v.strip().strip('"\'')
     return None
+
+
+ZAI_URLS = {"standard": "https://api.z.ai/api/paas/v4",
+            "coding": "https://api.z.ai/api/coding/paas/v4"}
+ZAI_MODEL = "glm-4.6"
+
+
+def load_env_key():
+    """Back-compat helper: returns (provider, key) found in env/.env, or None."""
+    k = env_value("ZAI_API_KEY")
+    if k:
+        return "zai", k
+    k = env_value("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    if k:
+        return "gemini", k
+    return None
+
 
 
 def _clean_tags(tags):
@@ -51,12 +68,10 @@ def _snap(words, start, end):
     return max(0.0, ws[0]["s"] - 0.1), ws[-1]["e"] + 0.25
 
 
-# ---------------------------------------------------------------- Gemini
-def _gemini(transcript, count, min_len, max_len, language, api_key):
-    from google import genai
-
+# ---------------------------------------------------------------- LLM providers
+def _prompt(transcript, count, min_len, max_len, language):
     lines = [f"[{s['s']:.1f}-{s['e']:.1f}] {s['text']}" for s in transcript]
-    prompt = f"""You are an expert short-form video editor (TikTok, Reels, YouTube Shorts) who knows what goes viral.
+    return f"""You are an expert short-form video editor (TikTok, Reels, YouTube Shorts) who knows what goes viral.
 Below is a timestamped transcript of a long video. Pick the {count} best self-contained moments to turn into vertical shorts.
 
 Rules:
@@ -71,22 +86,61 @@ Rules:
 
 TRANSCRIPT:
 {chr(10).join(lines)}"""
-    schema = {
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {"clips": {"type": "array", "items": {
         "type": "object",
-        "properties": {"clips": {"type": "array", "items": {
-            "type": "object",
-            "properties": {
-                "start": {"type": "number"}, "end": {"type": "number"},
-                "title": {"type": "string"}, "description": {"type": "string"},
-                "hashtags": {"type": "array", "items": {"type": "string"}},
-                "score": {"type": "integer"}, "reason": {"type": "string"}},
-            "required": ["start", "end", "title", "hashtags", "score", "reason"]}}},
-        "required": ["clips"]}
+        "properties": {
+            "start": {"type": "number"}, "end": {"type": "number"},
+            "title": {"type": "string"}, "description": {"type": "string"},
+            "hashtags": {"type": "array", "items": {"type": "string"}},
+            "score": {"type": "integer"}, "reason": {"type": "string"}},
+        "required": ["start", "end", "title", "hashtags", "score", "reason"]}}},
+    "required": ["clips"]}
+
+
+def _parse_json(text):
+    text = text.strip()
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if m:
+        text = m.group(1).strip()
+    if not text.startswith("{"):
+        text = text[text.find("{"): text.rfind("}") + 1]
+    return json.loads(text)["clips"]
+
+
+def _gemini(prompt, api_key, model=None):
+    from google import genai
     client = genai.Client(api_key=api_key)
     it = client.interactions.create(
-        model=MODEL, input=prompt,
-        response_format={"type": "text", "mime_type": "application/json", "schema": schema})
+        model=model or MODEL, input=prompt,
+        response_format={"type": "text", "mime_type": "application/json", "schema": SCHEMA})
     return json.loads(it.output_text)["clips"]
+
+
+def _openai_compatible(prompt, api_key, model, base_url):
+    """Works with Z.ai (GLM), OpenAI, OpenRouter, DeepSeek, Groq, Ollama, ... (any /chat/completions API)."""
+    import urllib.request
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "You reply with a single valid JSON object only, no prose, no markdown."},
+            {"role": "user", "content": prompt + "\n\nReturn JSON exactly in this shape:\n"
+             '{"clips":[{"start":0.0,"end":0.0,"title":"","description":"","hashtags":["#tag"],"score":80,"reason":""}]}'}],
+        "temperature": 0.7,
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='ignore')[:200]}")
+    return _parse_json(data["choices"][0]["message"]["content"])
 
 
 # ---------------------------------------------------------------- heuristic
@@ -129,19 +183,41 @@ def _heuristic(transcript, count, min_len, max_len):
     return sorted(chosen, key=lambda c: -c["score"])
 
 
-def suggest(transcript, duration, count=5, min_len=20, max_len=60, language="auto", api_key=None):
+def suggest(transcript, duration, count=5, min_len=20, max_len=60, language="auto",
+            provider="auto", api_key=None, model="", base_url="", zai_endpoint="standard"):
+    """provider: auto | gemini | zai | openai (any OpenAI-compatible API, needs base_url)."""
     words = [w for s in transcript for w in s["words"]]
-    api_key = api_key or load_env_key()
-    engine, note = "heuristic", ""
-    clips = None
-    if api_key:
+    api_key = (api_key or "").strip() or None
+    if provider == "auto":
+        if api_key:
+            provider = "zai" if not api_key.startswith("AIza") else "gemini"
+        else:
+            found = load_env_key()
+            if found:
+                provider, api_key = found
+    elif not api_key:
+        api_key = env_value(*{"gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"), "zai": ("ZAI_API_KEY",),
+                               "openai": ("LLM_API_KEY", "OPENAI_API_KEY")}.get(provider, ()))
+    engine, note, clips = "heuristic", "", None
+    if api_key and provider != "auto":
         try:
-            clips = _gemini(transcript, count, min_len, max_len, language, api_key)
-            engine = "gemini"
+            prompt = _prompt(transcript, count, min_len, max_len, language)
+            if provider == "gemini":
+                clips = _gemini(prompt, api_key, model.strip() or None)
+                engine = "Gemini"
+            elif provider == "zai":
+                clips = _openai_compatible(prompt, api_key, model.strip() or ZAI_MODEL,
+                                           ZAI_URLS.get(zai_endpoint, ZAI_URLS["standard"]))
+                engine = "Z.ai " + (model.strip() or ZAI_MODEL)
+            else:
+                if not base_url.strip() or not model.strip():
+                    raise ValueError("base URL and model are required for a custom provider")
+                clips = _openai_compatible(prompt, api_key, model.strip(), base_url.strip())
+                engine = model.strip()
         except Exception as e:  # network / key / quota -> fall back
-            note = f"Gemini failed ({str(e)[:160]}); used local heuristic instead."
+            note = f"{provider} failed ({str(e)[:200]}); used local heuristic instead."
     else:
-        note = "No Gemini API key set; used local heuristic. Add a key for much better picks."
+        note = "No API key set; used local heuristic. Add a Z.ai or Gemini key for much better picks."
     if clips is None:
         clips = _heuristic(transcript, count, min_len, max_len)
 

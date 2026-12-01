@@ -1,4 +1,4 @@
-# 🎬 Shorts Clipper
+﻿# 🎬 Shorts Clipper
 
 A local web app that turns long videos (YouTube links or uploaded files) into **9:16 Shorts/Reels/TikTok clips** with **word-by-word synced subtitles** (yellow by default).
 
@@ -51,22 +51,24 @@ python app.py
 
 Open **http://127.0.0.1:8000** in your browser. Stop the server with `Ctrl+C`.
 
-### AI clip selection (Gemini API key)
+### AI clip selection (Z.ai, Gemini, or any OpenAI-compatible API)
 
-The **AI Viral Clips** panel works in two modes:
+The **AI Viral Clips** panel picks clips and writes titles/hashtags. Choose a provider in the UI:
 
-| Mode | How | Quality |
+| Provider | Key / setup | Default model |
 |---|---|---|
-| **Gemini** | Provide an API key from [Google AI Studio](https://aistudio.google.com/api-keys) | Best: understands context, writes titles in the video's language |
-| **Local heuristic** | No key needed (automatic fallback) | Basic: scores by speech density, hooks and questions; generic titles |
+| **Z.ai (GLM)** | Z.ai API key. Pick *Standard* or *Coding Plan* endpoint | `glm-4.6` (editable) |
+| **Google Gemini** | Key from [Google AI Studio](https://aistudio.google.com/api-keys) | `gemini-3.8-flash` |
+| **Custom (OpenAI-compatible)** | Any `/chat/completions` API (OpenAI, OpenRouter, DeepSeek, Groq, Ollama...): enter Base URL, model and key | your choice |
+| **Local heuristic** | No key needed (automatic fallback) | basic scoring, generic titles |
 
 Set the key in any one of these ways:
-- Paste it into the **Gemini API key** field in the UI (kept only in your browser).
-- Set the `GEMINI_API_KEY` environment variable.
-- Create a `.env` file next to `app.py` containing `GEMINI_API_KEY=your_key` (git-ignored).
+- Paste it into the **API key** field in the UI (kept only in your browser).
+- Environment variable or `.env` file next to `app.py` (git-ignored): `ZAI_API_KEY`, `GEMINI_API_KEY`, or `LLM_API_KEY` (custom).
 
-The transcript text (not the video) is sent to Gemini. Without a key, nothing leaves your computer except YouTube downloads.
+The Z.ai endpoints are `https://api.z.ai/api/paas/v4` (standard) and `https://api.z.ai/api/coding/paas/v4` (Coding Plan). If the model name is rejected, type another one your account supports (e.g. a newer GLM model) in the **Model** field.
 
+Only the transcript text (not the video) is sent to the provider. Without a key, nothing leaves your computer except YouTube downloads.
 ## How to Use
 
 1. **Source**: paste a YouTube link or choose a file. Pick a model and language, then click **Mulai proses** (Start).
@@ -120,3 +122,4 @@ shorts-clipping/
 | Port 8000 already in use | Stop the other process, or change `port=8000` at the bottom of `app.py` |
 | Server restarted during processing | Running jobs are lost. Submit the video again |
 | Uploaded video does not play in preview | The browser does not support the format (e.g. MKV). Convert to MP4 first |
+

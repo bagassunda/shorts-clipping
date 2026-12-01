@@ -198,6 +198,10 @@ class SuggestReq(BaseModel):
     min_len: int = 20
     max_len: int = 60
     api_key: str = ""
+    provider: str = "zai"       # auto | zai | gemini | openai
+    model: str = ""
+    base_url: str = ""
+    zai_endpoint: str = "standard"   # standard | coding
 
 
 @app.post("/api/projects/{pid}/suggest")
@@ -207,13 +211,15 @@ def suggest_clips(pid: str, req: SuggestReq):
     if j.get("status") != "ready":
         raise HTTPException(400, "project belum siap")
     return suggest(j["transcript"], j.get("duration", 0), max(1, min(req.count, 20)),
-                   req.min_len, req.max_len, j.get("language", "auto"), req.api_key or None)
+                   req.min_len, req.max_len, j.get("language", "auto"), req.provider,
+                   req.api_key, req.model, req.base_url, req.zai_endpoint)
 
 
 @app.get("/api/ai-status")
 def ai_status():
     from analyzer import load_env_key
-    return {"has_key": bool(load_env_key())}
+    f = load_env_key()
+    return {"has_key": bool(f), "provider": f[0] if f else None}
 
 
 _render_lock = threading.Semaphore(1)  # render one clip at a time (CPU heavy)
