@@ -52,4 +52,11 @@ button:disabled{opacity:.5;cursor:wait}
 .vc .out{margin-top:8px;display:flex;gap:12px;align-items:center}
 .vc .out video{height:200px;border-radius:6px;background:#000}
 .vc .time{color:var(--mut);font-size:12px}
+#intro-ol{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
+  padding:20px;background:rgba(8,8,12,.55);backdrop-filter:blur(3px);color:#fff;font-weight:800;
+  font-size:26px;line-height:1.25;text-shadow:0 2px 0 #000,0 0 14px rgba(0,0,0,.8);pointer-events:none;white-space:pre-line}
+textarea{width:100%;background:#0f1115;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;resize:vertical}
+.segrow{display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:#14171d;flex-wrap:wrap}
+.segrow .segbtns{margin-left:auto;display:flex;gap:6px}
+.segrow button:disabled{opacity:.35;cursor:default}
 

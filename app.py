@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from subtitles import DEFAULT_STYLE, build_ass
+from subtitles import DEFAULT_STYLE, build_ass, build_ass_multi
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
@@ -191,6 +191,9 @@ class RenderReq(BaseModel):
     subtitles: bool = True
     resolution: str = "1080x1920"
     title: str = ""
+    intro_text: str = ""        # hook/thumbnail card text shown before the clip, e.g. "POV: ..."
+    intro_seconds: float = 1.8  # intro card duration (used only when intro_text is set)
+    intro_bg: str = "blur"      # blur = blurred first frame | black = solid dark
 
 
 class SuggestReq(BaseModel):
@@ -202,6 +205,7 @@ class SuggestReq(BaseModel):
     model: str = ""
     base_url: str = ""
     zai_endpoint: str = "standard"   # standard | coding
+    target_language: str = ""   # e.g. "en" = titles/descriptions/hashtags in English for an international audience
 
 
 @app.post("/api/projects/{pid}/suggest")
@@ -212,7 +216,8 @@ def suggest_clips(pid: str, req: SuggestReq):
         raise HTTPException(400, "project belum siap")
     return suggest(j["transcript"], j.get("duration", 0), max(1, min(req.count, 20)),
                    req.min_len, req.max_len, j.get("language", "auto"), req.provider,
-                   req.api_key, req.model, req.base_url, req.zai_endpoint)
+                   req.api_key, req.model, req.base_url, req.zai_endpoint,
+                   req.target_language)
 
 
 @app.get("/api/ai-status")
@@ -237,6 +242,227 @@ def render(pid: str, req: RenderReq):
                   "start": req.start, "end": req.end, "title": req.title}
     threading.Thread(target=run_render, args=(cid, pid, req), daemon=True).start()
     return {"id": cid}
+
+
+class Segment(BaseModel):
+    start: float
+    end: float
+
+
+class RenderMultiReq(BaseModel):
+    segments: list[Segment]          # in playback order; ranges may be non-contiguous
+    style: dict = {}
+    crop: str = "fill"      # fill | blur | original
+    crop_x: float = 50
+    subtitles: bool = True
+    resolution: str = "1080x1920"
+    title: str = ""
+    intro_text: str = ""
+    intro_seconds: float = 1.8
+    intro_bg: str = "blur"      # blur | black
+
+
+@app.post("/api/projects/{pid}/render-multi")
+def render_multi(pid: str, req: RenderMultiReq):
+    """Stitch several manually picked ranges into ONE clip, in the order given."""
+    j = load_project(pid)
+    if j.get("status") != "ready":
+        raise HTTPException(400, "project belum siap")
+    if not req.segments:
+        raise HTTPException(400, "tambah minimal satu segmen")
+    if len(req.segments) > 20:
+        raise HTTPException(400, "maksimal 20 segmen per klip gabungan")
+    dur_src = j.get("duration") or 0
+    total = 0.0
+    for s in req.segments:
+        if s.end - s.start < 0.5:
+            raise HTTPException(400, "setiap segmen minimal 0,5 detik")
+        if s.start < 0 or (dur_src and s.end > dur_src + 0.5):
+            raise HTTPException(400, "segmen di luar durasi video")
+        total += s.end - s.start
+    if total < 1:
+        raise HTTPException(400, "klip gabungan terlalu pendek")
+    cid = uuid.uuid4().hex[:10]
+    CLIPS[cid] = {"id": cid, "pid": pid, "status": "queued", "progress": 0,
+                  "segments": [{"start": s.start, "end": s.end} for s in req.segments],
+                  "title": req.title, "combined": True}
+    threading.Thread(target=run_render_multi, args=(cid, pid, req), daemon=True).start()
+    return {"id": cid}
+
+
+def run_render_multi(cid, pid, req: RenderMultiReq):
+    c = CLIPS[cid]
+    c["status"] = "queued"
+    with _render_lock:
+        c["status"] = "rendering"
+        _do_render_multi(cid, pid, req)
+
+
+def _has_audio(path: Path) -> bool:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+         "stream=index", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+INTRO_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+
+def _fps_of(path: Path) -> float:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=r_frame_rate", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True)
+    try:
+        num, den = out.stdout.strip().split("/")
+        return round(float(num) / float(den), 3) if float(den) else 30.0
+    except Exception:
+        return 30.0
+
+
+def _run_ffmpeg(cmd, cwd, logname):
+    with open(cwd / logname, "w+", encoding="utf-8", errors="ignore") as lf:
+        rc = subprocess.run(cmd, cwd=cwd, stdout=lf, stderr=lf).returncode
+        if rc != 0:
+            lf.seek(0)
+            raise RuntimeError(lf.read()[-600:])
+
+
+def _add_intro(out_dir: Path, main_file: Path, req, W, H, src_video: Path, frame_time: float):
+    """Prepend a hook/thumbnail card (big text over a blurred first frame or a
+    dark background) in front of main_file and write the result to out.mp4."""
+    import textwrap
+    text = (req.intro_text or "").strip()
+    seconds = max(0.5, min(5.0, float(req.intro_seconds or 1.8)))
+    final = out_dir / "out.mp4"
+    if not text:
+        shutil.move(str(main_file), str(final))
+        return
+    fontsize = int(W * 0.088)
+    per_line = max(10, int(W * 0.86 / (fontsize * 0.60)))
+    wrapped = "\n".join(line for para in text.splitlines() or [text]
+                        for line in (textwrap.wrap(para, per_line) or [""]))
+    (out_dir / "intro_text.txt").write_text(wrapped, encoding="utf-8")
+
+    audio = _has_audio(main_file)
+    fps = _fps_of(main_file)
+    frame_ok = False
+    if req.intro_bg != "black":
+        frame_ok = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", str(max(0.0, frame_time)),
+             "-i", str(src_video), "-frames:v", "1", "-q:v", "3", "frame.jpg"],
+            cwd=out_dir, capture_output=True).returncode == 0 and (out_dir / "frame.jpg").exists()
+    if frame_ok:
+        inputs = ["-loop", "1", "-t", str(seconds), "-i", "frame.jpg"]
+        bg_filter = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                     f"boxblur=18:4,eq=brightness=-0.30")
+    else:
+        inputs = ["-f", "lavfi", "-i", f"color=c=0x101014:s={W}x{H}:d={seconds}:r={fps}"]
+        bg_filter = "[0:v]null"
+    drawtext = (f"drawtext=fontfile={INTRO_FONT}:textfile=intro_text.txt:fontsize={fontsize}:"
+                f"fontcolor=white:borderw={max(2, fontsize // 16)}:bordercolor=black:"
+                f"line_spacing={fontsize // 4}:x=(w-text_w)/2:y=(h-text_h)/2")
+    cmd = ["ffmpeg", "-y", *inputs]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+    cmd += ["-filter_complex", f"{bg_filter},{drawtext},fps={fps},format=yuv420p[v]",
+            "-map", "[v]"]
+    if audio:
+        cmd += ["-map", "1:a", "-c:a", "aac", "-b:a", "160k"]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-t", str(seconds), "intro.mp4"]
+    _run_ffmpeg(cmd, out_dir, "intro.log")
+
+    if audio:
+        fc = ("[0:v]setsar=1[iv];[1:v]setsar=1[mv];"
+              "[1:a]aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=44100[ma];"
+              "[iv][0:a][mv][ma]concat=n=2:v=1:a=1[v][a]")
+        cmd = ["ffmpeg", "-y", "-i", "intro.mp4", "-i", str(main_file),
+               "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "out.mp4"]
+    else:
+        cmd = ["ffmpeg", "-y", "-i", "intro.mp4", "-i", str(main_file),
+               "-filter_complex", "[0:v]setsar=1[iv];[1:v]setsar=1[mv];[iv][mv]concat=n=2:v=1:a=0[v]",
+               "-map", "[v]",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+               "-movflags", "+faststart", "out.mp4"]
+    _run_ffmpeg(cmd, out_dir, "concat.log")
+
+
+def _frame_filter(req, W, H, src_label, out_label, uid=""):
+    """The 9:16 framing filter for one input stream (no subtitles, no [v] suffix)."""
+    px = max(0, min(100, req.crop_x)) / 100
+    if req.crop == "blur":
+        return (f"{src_label}split[a{uid}][b{uid}];[a{uid}]scale={W}:{H}:force_original_aspect_ratio=increase,"
+                f"crop={W}:{H},boxblur=25:5[bg{uid}];[b{uid}]scale={W}:-2[fg{uid}];"
+                f"[bg{uid}][fg{uid}]overlay=(W-w)/2:(H-h)/2{out_label}")
+    if req.crop == "original":
+        return (f"{src_label}scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black{out_label}")
+    return (f"{src_label}scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:(iw-{W})*{px}:(ih-{H})/2{out_label}")
+
+
+def _do_render_multi(cid, pid, req: RenderMultiReq):
+    c = CLIPS[cid]
+    try:
+        j = load_project(pid)
+        d = pdir(pid)
+        out_dir = d / "clips" / cid
+        out_dir.mkdir(parents=True, exist_ok=True)
+        W, H = (int(x) for x in req.resolution.split("x"))
+        segs = [(s.start, s.end) for s in req.segments]
+        total = sum(e - s for s, e in segs)
+        words = [w for seg in j["transcript"] for w in seg["words"]]
+        ass = build_ass_multi(words, segs, req.style, W, H)
+        (out_dir / "subs.ass").write_text(ass, encoding="utf-8-sig")
+
+        src = (d / j["video"]).resolve()
+        audio = _has_audio(src)
+        parts, concat_in = [], ""
+        for i, (s, e) in enumerate(segs):
+            parts.append(f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS[raw{i}]")
+            parts.append(_frame_filter(req, W, H, f"[raw{i}]", f"[vf{i}]", uid=f"s{i}"))
+            parts.append(f"[vf{i}]setsar=1[v{i}]")
+            concat_in += f"[v{i}]"
+            if audio:
+                parts.append(f"[0:a]atrim=start={s}:end={e},asetpts=PTS-STARTPTS[a{i}]")
+                concat_in += f"[a{i}]"
+        if audio:
+            parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=1[vc][ac]")
+        else:
+            parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=0[vc]")
+        if req.subtitles:
+            parts.append("[vc]ass=subs.ass[v]")
+        else:
+            parts.append("[vc]null[v]")
+        vf = ";".join(parts)
+
+        cmd = ["ffmpeg", "-y", "-i", str(src), "-filter_complex", vf,
+               "-map", "[v]"] + (["-map", "[ac]"] if audio else []) + [
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+               "-progress", "pipe:1", "-nostats", "main.mp4"]
+        errf = open(out_dir / "ffmpeg.log", "w+", encoding="utf-8", errors="ignore")
+        p = subprocess.Popen(cmd, cwd=out_dir, stdout=subprocess.PIPE, stderr=errf, text=True)
+        for line in p.stdout:
+            if line.startswith("out_time_us="):
+                try:
+                    c["progress"] = min(99, round(int(line.split("=")[1]) / 1e6 / total * 100))
+                except ValueError:
+                    pass
+        rc = p.wait()
+        errf.seek(0)
+        err = errf.read()
+        errf.close()
+        if rc != 0:
+            raise RuntimeError(err[-600:])
+        _add_intro(out_dir, out_dir / "main.mp4", req, W, H, src, segs[0][0])
+        c.update(status="done", progress=100, file=str(out_dir / "out.mp4"))
+    except Exception as e:
+        traceback.print_exc()
+        c.update(status="error", message=str(e)[:600])
 
 
 def run_render(cid, pid, req: RenderReq):
@@ -279,7 +505,7 @@ def _do_render(cid, pid, req: RenderReq):
                "-filter_complex", vf, "-map", "[v]", "-map", "0:a?",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-               "-progress", "pipe:1", "-nostats", "out.mp4"]
+               "-progress", "pipe:1", "-nostats", "main.mp4"]
         errf = open(out_dir / "ffmpeg.log", "w+", encoding="utf-8", errors="ignore")
         p = subprocess.Popen(cmd, cwd=out_dir, stdout=subprocess.PIPE, stderr=errf, text=True)
         for line in p.stdout:
@@ -294,6 +520,7 @@ def _do_render(cid, pid, req: RenderReq):
         errf.close()
         if rc != 0:
             raise RuntimeError(err[-600:])
+        _add_intro(out_dir, out_dir / "main.mp4", req, W, H, src, req.start)
         c.update(status="done", progress=100, file=str(out_dir / "out.mp4"))
     except Exception as e:
         traceback.print_exc()

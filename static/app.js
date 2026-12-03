@@ -42,7 +42,8 @@ async function openProject(id) {
   renderTranscript();
   const end = Math.min(project.duration || 30, 45);
   $("start").value = 0; $("end").value = end.toFixed(1);
-  updateInfo(); updatePhone(); loadSettings(); resetAi();
+  updateInfo(); updatePhone(); loadSettings(); resetAi(); loadIntro();
+  segments = []; renderSegList(); $("seg-title").value = "";
   $("editor").scrollIntoView({ behavior: "smooth" });
 }
 
@@ -159,7 +160,7 @@ function drawSub() {
 function tick() {
   const v = $("video"), t = v.currentTime;
   if (playingClip && t >= +$("end").value) { v.pause(); playingClip = false; }
-  drawSub();
+  drawSub(); drawIntro();
   document.querySelectorAll(".w.now").forEach((e) => e.classList.remove("now"));
   const cur = [...document.querySelectorAll(".w")].find((e) => t >= +e.dataset.s && t < +e.dataset.e);
   if (cur && !v.paused) { cur.classList.add("now"); }
@@ -167,10 +168,41 @@ function tick() {
 }
 requestAnimationFrame(tick);
 
+// ---------- intro hook card ----------
+function getIntro(fallbackTitle = "") {
+  const on = $("i-enabled").checked;
+  const text = on ? ($("i-text").value.trim() || fallbackTitle) : "";
+  return { intro_text: text, intro_seconds: +$("i-seconds").value || 1.8, intro_bg: $("i-bg").value };
+}
+document.querySelectorAll("#i-templates button").forEach((b) => b.onclick = () => {
+  $("i-text").value = b.dataset.tpl; $("i-enabled").checked = true; $("i-text").focus(); saveIntro();
+});
+function saveIntro() {
+  localStorage.setItem("clipper-intro", JSON.stringify({ on: $("i-enabled").checked,
+    text: $("i-text").value, seconds: $("i-seconds").value, bg: $("i-bg").value }));
+}
+function loadIntro() {
+  try {
+    const s = JSON.parse(localStorage.getItem("clipper-intro") || "null"); if (!s) return;
+    $("i-enabled").checked = s.on; $("i-text").value = s.text || "";
+    $("i-seconds").value = s.seconds || 1.8; $("i-bg").value = s.bg || "blur";
+  } catch (e) { /* ignore */ }
+}
+["i-enabled", "i-text", "i-seconds", "i-bg"].forEach((id) => $(id).addEventListener("input", saveIntro));
+
+function drawIntro() {
+  const el = $("intro-ol"), v = $("video");
+  const { intro_text, intro_seconds } = getIntro();
+  const a = +$("start").value, t = v.currentTime;
+  if (intro_text && t >= a && t < a + intro_seconds) {
+    el.hidden = false; el.textContent = intro_text.toUpperCase();
+  } else el.hidden = true;
+}
+
 // ---------- render ----------
 $("render").onclick = async () => {
   const body = { start: +$("start").value, end: +$("end").value, style: getStyle(), crop: $("crop").value,
-    crop_x: +$("crop-x").value, subtitles: $("s-enabled").checked, resolution: $("res").value };
+    crop_x: +$("crop-x").value, subtitles: $("s-enabled").checked, resolution: $("res").value, ...getIntro() };
   const r = await fetch(`/api/projects/${project.id}/render`, { method: "POST",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) return alert((await r.json()).detail);
@@ -215,7 +247,7 @@ $("ai-go").onclick = async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ count: +$("ai-count").value, min_len: +$("ai-min").value, max_len: +$("ai-max").value,
         api_key: key, provider: $("ai-provider").value, model: $("ai-model").value, base_url: $("ai-base").value,
-        zai_endpoint: $("ai-zep").value }) });
+        zai_endpoint: $("ai-zep").value, target_language: $("ai-target").value }) });
     if (!r.ok) throw new Error((await r.json()).detail);
     const d = await r.json();
     aiClips = d.clips;
@@ -273,7 +305,7 @@ function renderAiClip(i) {
   const title = el.querySelector(".title").value;
   btn.disabled = true; out.innerHTML = `<div style="flex:1"><div class="bar"><div class="bf" style="height:100%;width:0;background:var(--acc)"></div></div><p class="hint">Menunggu antrean…</p></div>`;
   const body = { start: c.start, end: c.end, style: getStyle(), crop: $("crop").value, crop_x: +$("crop-x").value,
-    subtitles: $("s-enabled").checked, resolution: $("res").value, title };
+    subtitles: $("s-enabled").checked, resolution: $("res").value, title, ...getIntro(title) };
   return new Promise(async (resolve) => {
     const r = await fetch(`/api/projects/${project.id}/render`, { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -304,4 +336,103 @@ $("ai-render").onclick = async () => {
   $("ai-render").disabled = true;
   await Promise.all(idx.map(renderAiClip));  // server renders them one at a time
   $("ai-render").disabled = false;
+};
+
+// ---------- multi-segment stitching (manual combine) ----------
+let segments = [];   // [{start, end}] in playback order
+
+function renderSegList() {
+  const box = $("seg-list"); box.innerHTML = "";
+  let total = 0;
+  segments.forEach((s, i) => {
+    total += s.end - s.start;
+    const row = document.createElement("div"); row.className = "segrow";
+    row.innerHTML = `<b>#${i + 1}</b><span>${fmt(s.start)} → ${fmt(s.end)}</span><span class="hint">${(s.end - s.start).toFixed(1)} dtk</span>
+      <span class="segbtns">
+        <button data-act="pv">▶ Preview</button>
+        <button data-act="up" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button data-act="down" ${i === segments.length - 1 ? "disabled" : ""}>↓</button>
+        <button data-act="del">✕ Hapus</button>
+      </span>`;
+    row.querySelectorAll("button").forEach((b) => b.onclick = () => {
+      const act = b.dataset.act;
+      if (act === "del") segments.splice(i, 1);
+      else if (act === "up") [segments[i - 1], segments[i]] = [segments[i], segments[i - 1]];
+      else if (act === "down") [segments[i + 1], segments[i]] = [segments[i], segments[i + 1]];
+      else if (act === "pv") {
+        $("start").value = s.start.toFixed(2); $("end").value = s.end.toFixed(2); updateInfo();
+        $("video").currentTime = s.start; $("play-clip").click();
+        $("phone").scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      renderSegList();
+    });
+    box.appendChild(row);
+  });
+  $("seg-total").textContent = segments.length
+    ? `${segments.length} segmen · Total durasi gabungan: ${total.toFixed(1)} dtk ${total >= 20 && total <= 60 ? "✅ (pas untuk Shorts)" : total > 90 ? "⚠️ agak panjang untuk Shorts" : ""}`
+    : "Belum ada segmen. Total: 0 dtk";
+}
+
+$("seg-add-current").onclick = () => {
+  const a = +$("start").value, b = +$("end").value;
+  if (!(b - a >= 0.5)) return alert("Rentang Mulai–Selesai belum valid (minimal 0,5 detik)");
+  if (segments.length >= 20) return alert("Maksimal 20 segmen");
+  segments.push({ start: a, end: b });
+  renderSegList();
+};
+$("seg-clear").onclick = () => { segments = []; renderSegList(); };
+
+$("seg-add-ai").onclick = async () => {
+  let picks = aiClips;
+  if (!picks.length) {
+    $("seg-add-ai").disabled = true; $("seg-add-ai").textContent = "✨ Menganalisis…";
+    try {
+      const r = await fetch(`/api/projects/${project.id}/suggest`, { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ count: 5, min_len: 8, max_len: 35, api_key: $("ai-key").value.trim(),
+          provider: $("ai-provider").value, model: $("ai-model").value, base_url: $("ai-base").value,
+          zai_endpoint: $("ai-zep").value, target_language: $("ai-target").value }) });
+      if (!r.ok) throw new Error((await r.json()).detail);
+      picks = (await r.json()).clips;
+    } catch (e) { alert(e.message); }
+    $("seg-add-ai").disabled = false; $("seg-add-ai").textContent = "✨ Isi otomatis: momen terbaik dari AI (urut waktu)";
+  }
+  if (!picks.length) return alert("AI belum menemukan momen. Coba atur rentang manual saja.");
+  // hook first (highest score first in playback feels wrong) -> chronological order keeps the story coherent;
+  // keep at most 4 segments / ~60s total so the stitched clip stays punchy
+  const sorted = [...picks].sort((x, y) => x.start - y.start);
+  segments = []; let total = 0;
+  for (const c of sorted) {
+    if (segments.length >= 4 || total + (c.end - c.start) > 65) break;
+    segments.push({ start: c.start, end: c.end }); total += c.end - c.start;
+  }
+  if (!$("seg-title").value && picks[0]) $("seg-title").value = picks[0].title || "";
+  renderSegList();
+};
+
+$("seg-render").onclick = async () => {
+  if (!segments.length) return alert("Tambah minimal satu segmen dulu");
+  const body = { segments, style: getStyle(), crop: $("crop").value, crop_x: +$("crop-x").value,
+    subtitles: $("s-enabled").checked, resolution: $("res").value, title: $("seg-title").value.trim(),
+    ...getIntro($("seg-title").value.trim()) };
+  const label = segments.map((s) => `${fmt(s.start)}–${fmt(s.end)}`).join(" + ");
+  const r = await fetch(`/api/projects/${project.id}/render-multi`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) return alert((await r.json()).detail);
+  const { id } = await r.json();
+  const row = document.createElement("div"); row.className = "clip";
+  row.innerHTML = `<div class="info"><b>🎬 Gabungan: ${label}</b><div class="bar"><div class="bf" style="height:100%;width:0;background:var(--acc)"></div></div><p class="hint">Rendering…</p></div>`;
+  $("clips").prepend(row);
+  $("clips").scrollIntoView({ behavior: "smooth" });
+  const loop = async () => {
+    const c = await (await fetch(`/api/clips/${id}`)).json();
+    row.querySelector(".bf").style.width = c.progress + "%";
+    if (c.status === "done") {
+      row.innerHTML = `<video src="/api/clips/${id}/file" controls></video><div class="info"><b>🎬 Gabungan: ${label}</b><p><a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a></p></div>`;
+    } else if (c.status === "error") {
+      row.querySelector(".hint").innerHTML = `<span class="err">${c.message}</span>`;
+    } else setTimeout(loop, 700);
+  };
+  loop();
 };

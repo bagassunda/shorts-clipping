@@ -69,8 +69,11 @@ def _snap(words, start, end):
 
 
 # ---------------------------------------------------------------- LLM providers
-def _prompt(transcript, count, min_len, max_len, language):
+def _prompt(transcript, count, min_len, max_len, language, target_language=""):
     lines = [f"[{s['s']:.1f}-{s['e']:.1f}] {s['text']}" for s in transcript]
+    lang_rule = (f"- Write the title (max 70 chars, catchy, curiosity-driven, no clickbait lies) and description in the SAME language as the transcript ({language})."
+                 if not target_language else
+                 f"- Write the title (max 70 chars, catchy, curiosity-driven, no clickbait lies), description AND hashtags in {target_language} — the target audience is international, even if the transcript is in another language. Keep them natural and idiomatic, not a literal translation.")
     return f"""You are an expert short-form video editor (TikTok, Reels, YouTube Shorts) who knows what goes viral.
 Below is a timestamped transcript of a long video. Pick the {count} best self-contained moments to turn into vertical shorts.
 
@@ -80,7 +83,7 @@ Rules:
 - Clips must not overlap. Prefer moments that make sense without extra context.
 - Use the exact timestamps from the transcript (seconds).
 - Score each clip's viral potential from 1 to 100 and explain briefly why in "reason".
-- Write the title (max 70 chars, catchy, curiosity-driven, no clickbait lies) and description in the SAME language as the transcript ({language}).
+{lang_rule}
 - Give 5-8 relevant hashtags (without spaces), mixing broad and niche tags.
 - Sort by score, highest first.
 
@@ -184,7 +187,8 @@ def _heuristic(transcript, count, min_len, max_len):
 
 
 def suggest(transcript, duration, count=5, min_len=20, max_len=60, language="auto",
-            provider="auto", api_key=None, model="", base_url="", zai_endpoint="standard"):
+            provider="auto", api_key=None, model="", base_url="", zai_endpoint="standard",
+            target_language=""):
     """provider: auto | gemini | zai | openai (any OpenAI-compatible API, needs base_url)."""
     words = [w for s in transcript for w in s["words"]]
     api_key = (api_key or "").strip() or None
@@ -201,7 +205,7 @@ def suggest(transcript, duration, count=5, min_len=20, max_len=60, language="aut
     engine, note, clips = "heuristic", "", None
     if api_key and provider != "auto":
         try:
-            prompt = _prompt(transcript, count, min_len, max_len, language)
+            prompt = _prompt(transcript, count, min_len, max_len, language, target_language)
             if provider == "gemini":
                 clips = _gemini(prompt, api_key, model.strip() or None)
                 engine = "Gemini"

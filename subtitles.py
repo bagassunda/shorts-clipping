@@ -38,16 +38,12 @@ def _esc(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
-def build_ass(words, clip_start, clip_end, style, width=1080, height=1920):
-    """words: list of {w, s, e} in source-video seconds. Times are shifted to clip start."""
-    st = {**DEFAULT_STYLE, **(style or {})}
-    words = [w for w in words if w["e"] > clip_start and w["s"] < clip_end]
+def _header(st, width, height):
     align = {"bottom": 2, "center": 5, "top": 8}.get(st["position"], 2)
     margin_v = int(st["margin_v"]) if st["position"] != "center" else 0
     scale = height / 1920  # keep user's sizes relative to a 1080x1920 canvas
     fs = int(int(st["font_size"]) * scale)
-
-    header = f"""[Script Info]
+    return f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
 PlayResY: {height}
@@ -61,6 +57,12 @@ Style: Default,{st['font']},{fs},{_bgr(st['other_color'])},{_bgr(st['active_colo
 [Events]
 Format: Layer, Start, End, Style, Name, Effect, Text
 """
+
+
+def _dialogue_lines(words, clip_start, clip_end, st, offset=0.0):
+    """Dialogue lines for one source range, shifted so clip_start maps to `offset`."""
+    words = [w for w in words if w["e"] > clip_start and w["s"] < clip_end]
+
     def fmt(w):
         t = w["w"].strip()
         return _esc(t.upper() if st["uppercase"] else t)
@@ -102,5 +104,28 @@ Format: Layer, Start, End, Style, Name, Effect, Text
                     continue
                 s = max(g[0]["s"], clip_start)
                 e = min(g[-1]["e"], clip_end)
-            lines.append(f"Dialogue: 0,{_t(s - clip_start)},{_t(e - clip_start)},Default,,,{text}")
-    return header + "\n".join(lines) + "\n"
+            lines.append(f"Dialogue: 0,{_t(s - clip_start + offset)},{_t(e - clip_start + offset)},Default,,,{text}")
+    return lines
+
+
+def build_ass(words, clip_start, clip_end, style, width=1080, height=1920):
+    """words: list of {w, s, e} in source-video seconds. Times are shifted to clip start."""
+    st = {**DEFAULT_STYLE, **(style or {})}
+    lines = _dialogue_lines(words, clip_start, clip_end, st, offset=0.0)
+    return _header(st, width, height) + "\n".join(lines) + "\n"
+
+
+def build_ass_multi(words, segments, style, width=1080, height=1920):
+    """Subtitles for a clip stitched from several source ranges.
+
+    segments: list of (start, end) in source seconds, in playback order.
+    Each segment's words are remapped onto the combined timeline: segment 2
+    starts right after segment 1 ends, and so on. Word groups never span a cut.
+    """
+    st = {**DEFAULT_STYLE, **(style or {})}
+    lines = []
+    offset = 0.0
+    for start, end in segments:
+        lines.extend(_dialogue_lines(words, start, end, st, offset=offset))
+        offset += end - start
+    return _header(st, width, height) + "\n".join(lines) + "\n"
