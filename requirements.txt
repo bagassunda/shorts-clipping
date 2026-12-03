@@ -4,3 +4,4 @@ python-multipart
 faster-whisper
 yt-dlp
 google-genai
+opencv-python-headless

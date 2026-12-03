@@ -124,7 +124,7 @@ document.querySelectorAll("#settings input,#settings select,#crop,#crop-x,#res")
 $("reset-style").onclick = () => { localStorage.removeItem("clipper-settings"); loadSettings(); updatePhone(); drawSub(); };
 
 function updatePhone() {
-  $("phone").classList.toggle("fit", $("crop").value !== "fill");
+  $("phone").classList.toggle("fit", $("crop").value !== "fill" && $("crop").value !== "auto");
   $("phone").querySelector("video").style.objectPosition = `${$("crop-x").value}% 50%`;
 }
 
