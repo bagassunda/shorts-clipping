@@ -11,7 +11,7 @@ A local web app that turns long videos (YouTube links or uploaded files) into **
 - Subtitle settings in the UI: style (karaoke / one word at a time / static line), words per line, colors, outline, font, size, position, uppercase, etc. Settings are saved automatically.
 - Clip selection: click a word in the transcript, or generate automatic clip suggestions every N seconds.
 - Live 9:16 preview with subtitles before rendering.
-- Frame modes: center crop (with horizontal focus), fit + blurred background, fit + black background.
+- Frame modes: center crop (with a horizontal focus you set, or an **automatic** one that follows whoever is talking), fit + blurred background, fit + black background.
 - MP4 output (H.264 + AAC), 1080×1920 or 720×1280.
 
 ## Requirements
@@ -21,12 +21,12 @@ A local web app that turns long videos (YouTube links or uploaded files) into **
 | OS | Windows 10/11 (macOS/Linux should also work) |
 | Python | 3.10 or newer (tested on 3.12) |
 | FFmpeg + FFprobe | Required, must be on your `PATH` (check with `ffmpeg -version`) |
-| Internet | Needed to download YouTube videos, the Whisper model on first use, and (optionally) for Gemini clip analysis. Transcription itself runs offline |
+| Internet | Needed to download YouTube videos, the Whisper model on first use, the face-detection model on first use of the automatic focus, and (optionally) for Gemini clip analysis. Transcription itself runs offline |
 | RAM | At least 4 GB (`small` model); 8 GB+ recommended for `medium` |
 | Disk | ~1 GB for models, plus space for source videos and rendered clips (`data/` folder) |
 | GPU (optional) | NVIDIA GPU with CUDA 12 for faster transcription. Without it the app automatically falls back to CPU |
 
-Python dependencies are listed in [requirements.txt](requirements.txt): `fastapi`, `uvicorn`, `python-multipart`, `faster-whisper`, `yt-dlp`.
+Python dependencies are listed in [requirements.txt](requirements.txt): `fastapi`, `uvicorn`, `python-multipart`, `faster-whisper`, `yt-dlp`, `opencv-python-headless`.
 
 ### Installing FFmpeg (Windows)
 
@@ -89,6 +89,15 @@ Only the transcript text (not the video) is sent to the provider. Without a key,
 
 Set the language manually (e.g. Indonesian) if auto-detection gets it wrong.
 
+### Automatic focus (speaker tracking)
+
+Set the crop focus to **Otomatis — ikuti yang bicara** and the 9:16 crop follows the person who is talking instead of sitting at a fixed position. It is decided per second, so in an interview the crop moves to the other person when they start talking.
+
+- Faces are found with YuNet (OpenCV). The model (~230 KB) is downloaded once from GitHub on first use and cached in `data/models/`; only that first render needs internet.
+- Who is talking is estimated from the picture alone (how much each face's mouth and upper body keep moving), not from the audio.
+- If no face is found, or the detector cannot run, the render falls back to the manual focus value and says so in a note under the clip.
+- Limits: it works from low-resolution frames. On a static two-person shot the choice is usually right, but head turns, nodding and laughter can be mistaken for speech, and a switch to a new speaker can come 1–3 s late. Wide shots with small faces, crowds and people talking over each other are unreliable. Check the result before posting.
+
 ## Project Structure
 
 ```
@@ -96,6 +105,7 @@ shorts-clipping/
 ├── app.py            # FastAPI backend: download, transcription, rendering
 ├── analyzer.py       # Viral clip picker + titles/hashtags (Gemini or local fallback)
 ├── subtitles.py      # Per-word ASS subtitle generator
+├── autotrack.py      # Automatic focus: finds faces and follows whoever is talking
 ├── static/           # Web UI (index.html, app.js, style.css)
 ├── data/             # Generated output (created automatically, git-ignored)
 ├── requirements.txt
@@ -107,7 +117,7 @@ shorts-clipping/
 1. **Copyright**: You are responsible for ensuring you have the rights or permission to process and republish any video you use. Do not use this app to infringe copyright.
 2. **YouTube Terms of Service**: Downloading videos may violate YouTube's Terms of Service. Use it only with your own content, openly licensed content, or content you have permission to use.
 3. **Local use only**: The app listens on `127.0.0.1` and has no authentication. Do not expose it to the internet.
-4. **Accuracy**: Automatic transcription can be wrong, especially with noisy audio, multiple speakers, or music. Review the result before publishing.
+4. **Accuracy**: Automatic transcription can be wrong, especially with noisy audio, multiple speakers, or music. The automatic crop focus can follow the wrong person. Review the result before publishing.
 5. **No warranty**: The software is provided "as is", without warranty of any kind. You use it at your own risk.
 6. **Data**: All files are stored in the `data/` folder. Delete it to free disk space.
 
@@ -122,4 +132,5 @@ shorts-clipping/
 | Port 8000 already in use | Stop the other process, or change `port=8000` at the bottom of `app.py` |
 | Server restarted during processing | Running jobs are lost. Submit the video again |
 | Uploaded video does not play in preview | The browser does not support the format (e.g. MKV). Convert to MP4 first |
+| Automatic focus stays in the middle, with a note under the clip | No face was detected in the clip, or the face-detection model could not be downloaded (the first automatic render needs internet). Set a manual focus instead |
 

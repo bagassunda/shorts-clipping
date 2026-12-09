@@ -213,8 +213,9 @@ $("render").onclick = async () => {
   const loop = async () => {
     const c = await (await fetch(`/api/clips/${id}`)).json();
     row.querySelector(".bf").style.width = c.progress + "%";
+    const hint = row.querySelector(".hint"); if (hint) hint.textContent = statusHint(c.status);
     if (c.status === "done") {
-      row.innerHTML = `<video src="/api/clips/${id}/file" controls></video><div class="info"><b>Klip ${fmt(body.start)}–${fmt(body.end)}</b><p><a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a></p></div>`;
+      row.innerHTML = `<video src="/api/clips/${id}/file" controls></video><div class="info"><b>Klip ${fmt(body.start)}–${fmt(body.end)}</b>${noteHtml(c)}<p><a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a></p></div>`;
     } else if (c.status === "error") {
       row.querySelector(".hint").innerHTML = `<span class="err">${c.message}</span>`;
     } else setTimeout(loop, 700);
@@ -258,6 +259,8 @@ $("ai-go").onclick = async () => {
 };
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const statusHint = (s) => s === "queued" ? "Menunggu antrean…" : s === "analyzing" ? "Mendeteksi pembicara…" : "Rendering…";
+const noteHtml = (c) => (c.note ? `<p class="hint">${esc(c.note)}</p>` : "");
 
 function renderAi() {
   const box = $("ai-list"); box.innerHTML = "";
@@ -317,12 +320,12 @@ function renderAiClip(i) {
       if (bf) bf.style.width = s.progress + "%";
       if (s.status === "done") {
         out.innerHTML = `<video src="/api/clips/${id}/file" controls></video>
-          <a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a>`;
+          <div><a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a>${noteHtml(s)}</div>`;
         btn.disabled = false; resolve();
       } else if (s.status === "error") {
         out.innerHTML = `<span class="err">${esc(s.message || "gagal")}</span>`; btn.disabled = false; resolve();
       } else {
-        const h = out.querySelector(".hint"); if (h) h.textContent = s.status === "queued" ? "Menunggu antrean…" : "Rendering…";
+        const h = out.querySelector(".hint"); if (h) h.textContent = statusHint(s.status);
         setTimeout(loop, 700);
       }
     };
@@ -428,8 +431,9 @@ $("seg-render").onclick = async () => {
   const loop = async () => {
     const c = await (await fetch(`/api/clips/${id}`)).json();
     row.querySelector(".bf").style.width = c.progress + "%";
+    const hint = row.querySelector(".hint"); if (hint) hint.textContent = statusHint(c.status);
     if (c.status === "done") {
-      row.innerHTML = `<video src="/api/clips/${id}/file" controls></video><div class="info"><b>🎬 Gabungan: ${label}</b><p><a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a></p></div>`;
+      row.innerHTML = `<video src="/api/clips/${id}/file" controls></video><div class="info"><b>🎬 Gabungan: ${label}</b>${noteHtml(c)}<p><a href="/api/clips/${id}/file?download=true"><button class="primary">⬇ Download</button></a></p></div>`;
     } else if (c.status === "error") {
       row.querySelector(".hint").innerHTML = `<span class="err">${c.message}</span>`;
     } else setTimeout(loop, 700);

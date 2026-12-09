@@ -390,12 +390,21 @@ def _add_intro(out_dir: Path, main_file: Path, req, W, H, src_video: Path, frame
     _run_ffmpeg(cmd, out_dir, "concat.log")
 
 
+def _pan_expr(keys):
+    """ffmpeg expression (0..1 of the crop travel) that moves linearly between
+    (seconds, crop_x%) keyframes and holds outside them."""
+    out = [f"{keys[0][1] / 100:.6f}"]
+    for (t0, p0), (t1, p1) in zip(keys, keys[1:]):
+        if p1 != p0 and t1 > t0:
+            out.append(f"{(p1 - p0) / 100:+.6f}*min(max((t-{t0:.6f})/{t1 - t0:.6f},0),1)")
+    return "".join(out)
+
+
 def _frame_filter(req, W, H, src_label, out_label, uid="", focus=None):
     """The 9:16 framing filter for one input stream (no subtitles, no [v] suffix).
 
-    focus: optional crop_x percent overriding req.crop_x (used by 'auto').
-    'auto' uses the fill framing with the given/static focus."""
-    px = max(0, min(100, focus if focus is not None else req.crop_x)) / 100
+    focus: optional camera path [(seconds from the stream start, crop_x%), ...]
+    for 'auto' — the crop eases between the keyframes instead of staying put."""
     if req.crop == "blur":
         return (f"{src_label}split[a{uid}][b{uid}];[a{uid}]scale={W}:{H}:force_original_aspect_ratio=increase,"
                 f"crop={W}:{H},boxblur=25:5[bg{uid}];[b{uid}]scale={W}:-2[fg{uid}];"
@@ -403,8 +412,29 @@ def _frame_filter(req, W, H, src_label, out_label, uid="", focus=None):
     if req.crop == "original":
         return (f"{src_label}scale={W}:{H}:force_original_aspect_ratio=decrease,"
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black{out_label}")
+    if focus:
+        x = f"(iw-{W})*({_pan_expr(focus)})"
+    else:
+        x = f"(iw-{W})*{max(0, min(100, req.crop_x)) / 100}"
     return (f"{src_label}scale={W}:{H}:force_original_aspect_ratio=increase,"
-            f"crop={W}:{H}:(iw-{W})*{px}:(ih-{H})/2{out_label}")
+            f"crop={W}:{H}:x='{x}':y=(ih-{H})/2{out_label}")
+
+
+def _track_focus(c, req, src, ranges, W, H):
+    """'auto': camera path per range (seconds from the range start), or None per
+    range when tracking could not run. Sets a note on the clip when that happens
+    so the user knows the static focus was used instead."""
+    from autotrack import analyze_focus, detector_status
+    c["status"] = "analyzing"
+    paths = [analyze_focus(src, s, e, W, H) for s, e in ranges]
+    missing = [i for i, p in enumerate(paths) if not p]
+    if missing:
+        what = f"segmen {', '.join(str(i + 1) for i in missing)}" if len(ranges) > 1 else "klip ini"
+        c["note"] = (f"Pelacakan pembicara tidak jalan di {what} "
+                     f"({detector_status() or 'tidak ada wajah yang terdeteksi'}) — "
+                     f"pakai fokus manual {max(0, min(100, req.crop_x)):.0f}%.")
+    return [[(t - s, p) for t, p in keys] if keys else None
+            for keys, (s, e) in zip(paths, ranges)]
 
 
 def _do_render_multi(cid, pid, req: RenderMultiReq):
@@ -418,43 +448,32 @@ def _do_render_multi(cid, pid, req: RenderMultiReq):
         segs = [(s.start, s.end) for s in req.segments]
         total = sum(e - s for s, e in segs)
         words = [w for seg in j["transcript"] for w in seg["words"]]
-        # 'auto': split each segment at focus changes (per-sub-segment focus);
-        # subtitles are built over the flattened ranges so timing stays aligned.
-        part_segs = [(s, e, None) for s, e in segs]
-        if req.crop == "auto":
-            from autotrack import analyze_focus
-            flat = []
-            for s, e in segs:
-                tl = analyze_focus(d / j["video"], s, e, W, H)
-                if tl:
-                    flat.extend((a, b, p) for a, b, p in tl)
-                else:
-                    flat.append((s, e, None))
-            if any(p is not None for _, _, p in flat):
-                part_segs = flat
-        ass = build_ass_multi(words, [(s, e) for s, e, _ in part_segs], req.style, W, H)
+        ass = build_ass_multi(words, segs, req.style, W, H)
         (out_dir / "subs.ass").write_text(ass, encoding="utf-8-sig")
 
         src = (d / j["video"]).resolve()
         audio = _has_audio(src)
+        paths = (_track_focus(c, req, src, segs, W, H) if req.crop == "auto"
+                 else [None] * len(segs))
         parts, concat_in = [], ""
-        for i, (s, e, foc) in enumerate(part_segs):
+        for i, (s, e), focus in zip(range(len(segs)), segs, paths):
             parts.append(f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS[raw{i}]")
-            parts.append(_frame_filter(req, W, H, f"[raw{i}]", f"[vf{i}]", uid=f"s{i}", focus=foc))
+            parts.append(_frame_filter(req, W, H, f"[raw{i}]", f"[vf{i}]", uid=f"s{i}", focus=focus))
             parts.append(f"[vf{i}]setsar=1[v{i}]")
             concat_in += f"[v{i}]"
             if audio:
                 parts.append(f"[0:a]atrim=start={s}:end={e},asetpts=PTS-STARTPTS[a{i}]")
                 concat_in += f"[a{i}]"
         if audio:
-            parts.append(f"{concat_in}concat=n={len(part_segs)}:v=1:a=1[vc][ac]")
+            parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=1[vc][ac]")
         else:
-            parts.append(f"{concat_in}concat=n={len(part_segs)}:v=1:a=0[vc]")
+            parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=0[vc]")
         if req.subtitles:
             parts.append("[vc]ass=subs.ass[v]")
         else:
             parts.append("[vc]null[v]")
         vf = ";".join(parts)
+        c["status"] = "rendering"
 
         cmd = ["ffmpeg", "-y", "-i", str(src), "-filter_complex", vf,
                "-map", "[v]"] + (["-map", "[ac]"] if audio else []) + [
@@ -505,53 +524,19 @@ def _do_render(cid, pid, req: RenderReq):
         src = (d / j["video"]).resolve()
         dur = req.end - req.start
         audio = _has_audio(src)
-        timeline = None
+        focus = None
         if req.crop == "auto":
-            from autotrack import analyze_focus
-            timeline = analyze_focus(src, req.start, req.end, W, H)
-        if timeline:
-            # Render sub-segments at each focus, concat, then burn the
-            # full-range subtitle track once on the joined output.
-            parts, concat_in = [], ""
-            for i, (s, e, foc) in enumerate(timeline):
-                parts.append(f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS[raw{i}]")
-                parts.append(_frame_filter(req, W, H, f"[raw{i}]", f"[vf{i}]", uid=f"a{i}", focus=foc))
-                parts.append(f"[vf{i}]setsar=1[v{i}]")
-                concat_in += f"[v{i}]"
-                if audio:
-                    parts.append(f"[0:a]atrim=start={s}:end={e},asetpts=PTS-STARTPTS[au{i}]")
-                    concat_in += f"[au{i}]"
-            if audio:
-                parts.append(f"{concat_in}concat=n={len(timeline)}:v=1:a=1[vc][ac]")
-            else:
-                parts.append(f"{concat_in}concat=n={len(timeline)}:v=1:a=0[vc]")
-            parts.append("[vc]ass=subs.ass[v]" if req.subtitles else "[vc]null[v]")
-            vf = ";".join(parts)
-            cmd = ["ffmpeg", "-y", "-i", str(src),
-                   "-filter_complex", vf, "-map", "[v]"] + (["-map", "[ac]"] if audio else []) + [
-                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                   "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-                   "-progress", "pipe:1", "-nostats", "main.mp4"]
-        else:
-            # static path (also the 'auto' fallback when no faces are found)
-            px = max(0, min(100, req.crop_x)) / 100
-            if req.crop == "blur":
-                vf = (f"[0:v]split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,"
-                      f"crop={W}:{H},boxblur=25:5[bg];[b]scale={W}:-2[fg];"
-                      f"[bg][fg]overlay=(W-w)/2:(H-h)/2")
-            elif req.crop == "original":
-                vf = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black"
-            else:
-                vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
-                      f"crop={W}:{H}:(iw-{W})*{px}:(ih-{H})/2")
-            if req.subtitles:
-                vf += ",ass=subs.ass"
-            vf += "[v]"
-            cmd = ["ffmpeg", "-y", "-ss", str(req.start), "-i", str(src), "-t", str(dur),
-                   "-filter_complex", vf, "-map", "[v]", "-map", "0:a?",
-                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                   "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-                   "-progress", "pipe:1", "-nostats", "main.mp4"]
+            focus = _track_focus(c, req, src, [(req.start, req.end)], W, H)[0]
+        vf = _frame_filter(req, W, H, "[0:v]", "", focus=focus)
+        if req.subtitles:
+            vf += ",ass=subs.ass"
+        vf += "[v]"
+        c["status"] = "rendering"
+        cmd = ["ffmpeg", "-y", "-ss", str(req.start), "-i", str(src), "-t", str(dur),
+               "-filter_complex", vf, "-map", "[v]", "-map", "0:a?",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+               "-progress", "pipe:1", "-nostats", "main.mp4"]
         errf = open(out_dir / "ffmpeg.log", "w+", encoding="utf-8", errors="ignore")
         p = subprocess.Popen(cmd, cwd=out_dir, stdout=subprocess.PIPE, stderr=errf, text=True)
         for line in p.stdout:
